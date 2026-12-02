@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/AirportTransferReport.Api/AirportTransferReport.Api.csproj" />
+  <Project Path="tests/AirportTransferReport.Tests/AirportTransferReport.Tests.csproj" />
+  <Project Path="tools/AirportTransferReport.Verification/AirportTransferReport.Verification.csproj" />
+</Solution>

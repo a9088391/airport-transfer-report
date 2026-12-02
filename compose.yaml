@@ -1,0 +1,8 @@
+name: airport-transfer-report
+services:
+  api:
+    build: .
+    environment:
+      ReportSource: Demo
+    ports:
+      - '127.0.0.1:${AIRPORT_API_PORT:-5088}:8080'

@@ -1,0 +1,51 @@
+name: Verify reports
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.403
+      - name: Build and check HTTP contracts
+        run: |
+          dotnet restore AirportTransferReport.slnx
+          dotnet build AirportTransferReport.slnx --no-restore --disable-build-servers -m:1
+          dotnet test tests/AirportTransferReport.Tests --no-build --no-restore --disable-build-servers
+          dotnet format AirportTransferReport.slnx --no-restore --verify-no-changes
+      - name: Prepare isolated SQL credentials
+        shell: bash
+        run: |
+          test "$(docker info --format '{{.Architecture}}')" = x86_64
+          password="Fixture_$(openssl rand -hex 16)!"
+          echo "::add-mask::$password"
+          echo "AIRPORT_SQL_PASSWORD=$password" >> "$GITHUB_ENV"
+          echo "AIRPORT_SQL_CONNECTION=Server=127.0.0.1,14333;Database=AirportTransferReport_Synthetic;User ID=sa;Password=$password;Encrypt=True;TrustServerCertificate=True" >> "$GITHUB_ENV"
+      - name: Start the SQL Compose path and read the report
+        run: |
+          docker compose -f compose.yaml -f compose.sql.yaml up --build --detach --wait --wait-timeout 180
+          test "$(curl --fail --silent 'http://127.0.0.1:5088/api/reports/daily?from=2026-12-05&to=2026-12-06')" = '[{"serviceDate":"2026-12-05","valid":2,"cancelled":1},{"serviceDate":"2026-12-06","valid":0,"cancelled":1}]'
+          docker compose -f compose.yaml -f compose.sql.yaml run --rm sql-init
+      - name: Verify SQL parity, IO and actual plans twice
+        env:
+          AIRPORT_ALLOW_SYNTHETIC_RESET: 'yes'
+        run: |
+          dotnet run --project tools/AirportTransferReport.Verification --no-build --no-restore -- sql
+          dotnet run --project tools/AirportTransferReport.Verification --no-build --no-restore -- sql
+      - name: Retain SQL benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sql-verification
+          path: artifacts/sql-*/
+          if-no-files-found: ignore
+      - name: Read startup diagnostics
+        if: failure() && env.AIRPORT_SQL_PASSWORD != ''
+        run: docker compose -f compose.yaml -f compose.sql.yaml logs
+      - name: Stop this fixture
+        if: always() && env.AIRPORT_SQL_PASSWORD != ''
+        run: docker compose -f compose.yaml -f compose.sql.yaml down

@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/AirportTransferReport.Api/AirportTransferReport.Api.csproj" />
+    <Content Include="../../sql/fixture.sql" Link="sql/fixture.sql" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

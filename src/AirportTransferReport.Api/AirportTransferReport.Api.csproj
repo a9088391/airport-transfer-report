@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="7.1.2" />
+    <EmbeddedResource Include="../../sql/optimized-report.sql" LogicalName="OptimizedReport.sql" />
+  </ItemGroup>
+</Project>

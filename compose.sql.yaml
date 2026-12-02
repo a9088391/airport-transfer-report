@@ -1,0 +1,36 @@
+services:
+  api:
+    environment:
+      ReportSource: SqlServer
+      ConnectionStrings__Reports: 'Server=sql,1433;Database=AirportTransferReport_Synthetic;User ID=sa;Password=${AIRPORT_SQL_PASSWORD:?Set a strong local fixture password};Encrypt=True;TrustServerCertificate=True'
+    depends_on:
+      sql-init:
+        condition: service_completed_successfully
+  sql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    platform: linux/amd64
+    hostname: airport-report-synthetic
+    environment:
+      ACCEPT_EULA: 'Y'
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: ${AIRPORT_SQL_PASSWORD:?Set a strong local fixture password}
+    ports:
+      - '127.0.0.1:14333:1433'
+    healthcheck:
+      test: ['CMD-SHELL', 'SQLCMDPASSWORD="$$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "SELECT 1" -o /dev/null']
+      interval: 5s
+      timeout: 5s
+      start_period: 20s
+      retries: 24
+  sql-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    platform: linux/amd64
+    environment:
+      SQLCMDPASSWORD: ${AIRPORT_SQL_PASSWORD:?Set a strong local fixture password}
+    entrypoint: ['/opt/mssql-tools18/bin/sqlcmd']
+    command: ['-S', 'sql', '-U', 'sa', '-C', '-b', '-i', '/fixture/initialize.sql']
+    depends_on:
+      sql:
+        condition: service_healthy
+    volumes:
+      - ./sql:/fixture:ro
