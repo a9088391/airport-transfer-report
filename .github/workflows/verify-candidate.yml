@@ -91,10 +91,84 @@ jobs:
           docker compose -f compose.yaml -f compose.sql.yaml run --rm sql-init
       - name: Verify SQL parity, IO and actual plans twice
         env:
+          ReportSource: Demo
           AIRPORT_ALLOW_SYNTHETIC_RESET: 'yes'
         run: |
           dotnet run --project tools/AirportTransferReport.Verification --no-build --no-restore -- sql
           dotnet run --project tools/AirportTransferReport.Verification --no-build --no-restore -- sql
+      - name: Verify controlled SQL request cancellation
+        run: |
+          mkdir .review-check
+          cat > .review-check/CancelProbe.csproj <<'PROJECT'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+            <ItemGroup><ProjectReference Include="../src/AirportTransferReport.Api/AirportTransferReport.Api.csproj" /></ItemGroup>
+          </Project>
+          PROJECT
+          cat > .review-check/Program.cs <<'PROBE'
+          using Microsoft.Data.SqlClient;
+          using Microsoft.Extensions.Configuration;
+
+          var connectionString = Environment.GetEnvironmentVariable("AIRPORT_SQL_CONNECTION")
+              ?? throw new InvalidOperationException("Isolated fixture connection is required.");
+          await using var holder = new SqlConnection(connectionString);
+          await holder.OpenAsync();
+          await using (var identity = holder.CreateCommand())
+          {
+              identity.CommandText = """
+                  SELECT COUNT(*) FROM sys.extended_properties
+                  WHERE class=0 AND name=N'FixtureOwner'
+                    AND CONVERT(nvarchar(128), value)=N'airport-transfer-report/synthetic/v1'
+                    AND DB_NAME()=N'AirportTransferReport_Synthetic'
+                    AND CONVERT(nvarchar(128), SERVERPROPERTY('MachineName'))=N'airport-report-synthetic';
+                  """;
+              if (Convert.ToInt32(await identity.ExecuteScalarAsync()) != 1)
+                  throw new InvalidOperationException("Unexpected SQL fixture identity.");
+          }
+          var configuration = new ConfigurationBuilder().AddInMemoryCollection(
+              new Dictionary<string, string?> { ["ConnectionStrings:Reports"] = connectionString }).Build();
+          var reader = new SqlReportReader(configuration);
+          var day = new DateOnly(2026, 12, 5);
+          var range = new ReportRange(day, day);
+          using var tokenSource = new CancellationTokenSource();
+          await using (var transaction = (SqlTransaction)await holder.BeginTransactionAsync())
+          {
+              try
+              {
+                  await using var command = holder.CreateCommand();
+                  command.Transaction = transaction;
+                  command.CommandText = "SELECT TOP(1) ReservationId FROM dbo.Reservations WITH (TABLOCKX,HOLDLOCK);";
+                  await command.ExecuteScalarAsync();
+                  var report = reader.ReadAsync(range, tokenSource.Token);
+                  command.CommandText = "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id=@holder AND wait_type LIKE N'LCK%';";
+                  command.Parameters.AddWithValue("@holder", holder.ServerProcessId);
+                  using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                  while (Convert.ToInt32(await command.ExecuteScalarAsync(wait.Token)) == 0)
+                      await Task.Delay(50, wait.Token);
+                  Console.WriteLine("Confirmed the actual report query is waiting for the controlled SQL lock.");
+                  tokenSource.Cancel();
+                  try
+                  {
+                      await report.WaitAsync(TimeSpan.FromSeconds(10));
+                      throw new InvalidOperationException("The blocked report did not propagate cancellation.");
+                  }
+                  catch (OperationCanceledException) when (tokenSource.IsCancellationRequested)
+                  {
+                      Console.WriteLine("SQL reader propagated cancellation instead of failure.");
+                  }
+              }
+              finally
+              {
+                  tokenSource.Cancel();
+                  await transaction.RollbackAsync();
+              }
+          }
+          var rows = await reader.ReadAsync(range, CancellationToken.None);
+          if (!rows.SequenceEqual([new DailyReport(day, 2, 1)]))
+              throw new InvalidOperationException("Report did not recover after releasing its test lock.");
+          Console.WriteLine("Independent next report after rollback returned valid 2 / cancelled 1.");
+          PROBE
+          dotnet run --project .review-check/CancelProbe.csproj --disable-build-servers
       - name: Retain SQL benchmark evidence
         if: always()
         uses: actions/upload-artifact@v4
