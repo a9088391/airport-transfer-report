@@ -125,8 +125,9 @@ jobs:
               if (Convert.ToInt32(await identity.ExecuteScalarAsync()) != 1)
                   throw new InvalidOperationException("Unexpected SQL fixture identity.");
           }
+          var probe = new SqlConnectionStringBuilder(connectionString) { ApplicationName = "AirportTransferReport.ReviewCancelProbe" };
           var configuration = new ConfigurationBuilder().AddInMemoryCollection(
-              new Dictionary<string, string?> { ["ConnectionStrings:Reports"] = connectionString }).Build();
+              new Dictionary<string, string?> { ["ConnectionStrings:Reports"] = probe.ConnectionString }).Build();
           var reader = new SqlReportReader(configuration);
           var day = new DateOnly(2026, 12, 5);
           var range = new ReportRange(day, day);
@@ -140,12 +141,13 @@ jobs:
                   command.CommandText = "SELECT TOP(1) ReservationId FROM dbo.Reservations WITH (TABLOCKX,HOLDLOCK);";
                   await command.ExecuteScalarAsync();
                   var report = reader.ReadAsync(range, tokenSource.Token);
-                  command.CommandText = "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id=@holder AND wait_type LIKE N'LCK%';";
+                  command.CommandText = "SELECT COUNT(*) FROM sys.dm_exec_requests r JOIN sys.dm_exec_sessions s ON s.session_id=r.session_id WHERE r.blocking_session_id=@holder AND r.wait_type LIKE N'LCK%' AND s.program_name=@probe;";
                   command.Parameters.AddWithValue("@holder", holder.ServerProcessId);
+                  command.Parameters.AddWithValue("@probe", probe.ApplicationName);
                   using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                   while (Convert.ToInt32(await command.ExecuteScalarAsync(wait.Token)) == 0)
                       await Task.Delay(50, wait.Token);
-                  Console.WriteLine("Confirmed the actual report query is waiting for the controlled SQL lock.");
+                  Console.WriteLine("Confirmed the named report probe is waiting for the controlled SQL lock.");
                   tokenSource.Cancel();
                   try
                   {
